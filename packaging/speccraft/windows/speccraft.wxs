@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Speccraft installer (WiX v5). Added by the Speccraft fork; not part of the original WordCraft.
+  Built by build-installer.ps1 in this folder.
+
+  - For the current user only: no administrator rights. Installs to
+    %LOCALAPPDATA%\Programs\Speccraft (a per-user package's ProgramFiles6432Folder).
+  - Its own UpgradeCode, so it never replaces or is replaced by WordCraft. A newer Speccraft
+    installer replaces an older one; settings and projects are left alone.
+  - Start menu and desktop shortcuts; .speccraft project files open in Speccraft; Speccraft is
+    offered under "Open with" for Word files without taking them over.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Speccraft" Manufacturer="Speccraft" Version="$(var.Version)" UpgradeCode="E21E5E0A-584C-4983-AD01-E54D1B24A233" Scope="perUser" Compressed="yes" Language="1033">
+    <SummaryInformation Description="Speccraft specification writer" Manufacturer="Speccraft" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Speccraft is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="SpeccraftIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="SpeccraftIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/pokejohn1/speccraft" />
+
+    <!-- Welcome and licence, progress, then a finish page offering to start Speccraft. -->
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start Speccraft" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#SpeccraftExe]" />
+    <CustomAction Id="LaunchSpeccraft" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixShellExec" Impersonate="yes" Return="ignore" />
+    <UI>
+      <ui:WixUI Id="WixUI_Minimal" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchSpeccraft" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="Speccraft" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="Main" Title="Speccraft" Level="1">
+      <ComponentGroupRef Id="SpeccraftNotices" />
+      <ComponentGroupRef Id="SpeccraftFiles" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="SpeccraftNotices" Directory="INSTALLFOLDER">
+      <Files Include="$(var.NoticesDir)\**" />
+    </ComponentGroup>
+
+    <ComponentGroup Id="SpeccraftFiles" Directory="INSTALLFOLDER">
+      <Component Id="SpeccraftApp">
+        <File Id="SpeccraftExe" Source="$(var.BinDir)\Speccraft.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Speccraft" Description="Write construction specifications" WorkingDirectory="INSTALLFOLDER" Advertise="yes" Icon="SpeccraftIcon.ico" IconIndex="0" />
+          <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="Speccraft" Description="Write construction specifications" WorkingDirectory="INSTALLFOLDER" Advertise="yes" Icon="SpeccraftIcon.ico" IconIndex="0" />
+        </File>
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\Speccraft.exe" Value="[#SpeccraftExe]" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Speccraft" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string" />
+      </Component>
+
+      <!-- File types. Speccraft owns .speccraft (project files), so it is their default. For Word
+           files it is only listed under "Open with": the installer never takes .docx over. -->
+      <Component Id="SpeccraftFileTypes">
+        <RegistryValue Root="HKCU" Key="Software\Speccraft\Capabilities" Name="ApplicationName" Value="Speccraft" Type="string" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Speccraft\Capabilities" Name="ApplicationDescription" Value="Write construction specifications." Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\RegisteredApplications" Name="Speccraft" Value="Software\Speccraft\Capabilities" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\Speccraft.exe" Name="FriendlyAppName" Value="Speccraft" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\Speccraft.exe\shell\open\command" Value="&quot;[#SpeccraftExe]&quot; &quot;%1&quot;" Type="string" />
+
+        <ProgId Id="Speccraft.Project" Description="Speccraft Project" Icon="SpeccraftExe" IconIndex="0">
+          <Extension Id="speccraft" ContentType="application/json">
+            <Verb Id="open" Command="Open" TargetFile="SpeccraftExe" Argument="&quot;%1&quot;" />
+          </Extension>
+        </ProgId>
+        <RegistryValue Root="HKCU" Key="Software\Speccraft\Capabilities\FileAssociations" Name=".speccraft" Value="Speccraft.Project" Type="string" />
+
+        <ProgId Id="Speccraft.Document" Description="Word Document" Icon="SpeccraftExe" IconIndex="0" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Speccraft.Document\shell\open\command" Value="&quot;[#SpeccraftExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.docx\OpenWithProgids" Name="Speccraft.Document" Value="" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\Applications\Speccraft.exe\SupportedTypes" Name=".docx" Value="" Type="string" />
+        <RegistryValue Root="HKCU" Key="Software\Speccraft\Capabilities\FileAssociations" Name=".docx" Value="Speccraft.Document" Type="string" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

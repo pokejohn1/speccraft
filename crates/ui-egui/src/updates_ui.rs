@@ -69,6 +69,18 @@ impl WordApp {
         rt.updater = Updater::new(&crate::UPDATE_APP, env!("CARGO_PKG_VERSION")).with_translator(translate).with_source(refused_check());
     }
 
+    /// Turns the self-update off for good in this process, saying `why` in Help ▸ Check for
+    /// Updates (Speccraft: its updates come from its own installer, not WordCraft's releases).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn turn_off_self_update(&mut self, why: &'static str) {
+        let rt = &mut self.updates_rt;
+        rt.startup_check = false;
+        let why = tl!(why).to_string();
+        rt.updater = Updater::new(&crate::UPDATE_APP, env!("CARGO_PKG_VERSION"))
+            .with_translator(translate)
+            .with_source(std::sync::Arc::new(move || Err(why.clone())));
+    }
+
     /// Starts the helper of an update that is ready, so that it installs once the process has
     /// ended. Call it once the exit is certain, before a path that ends the process without
     /// dropping the app. Later calls do nothing.

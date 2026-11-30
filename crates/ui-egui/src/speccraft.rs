@@ -442,6 +442,10 @@ pub(crate) fn command(app: &mut WordApp, id: &str, p: &Value) -> Result<Value, S
 /// folder and file names stay WordCraft's, so preferences and recent files carry over.
 pub const APP_NAME: &str = "Speccraft";
 
+/// What Help ▸ Check for Updates says: Speccraft doesn't update itself.
+pub const NO_SELF_UPDATE: &str =
+    "Speccraft doesn't update itself. To update, run the newest Speccraft installer (packaging/speccraft/windows/build-installer.ps1 makes one).";
+
 /// The Speccraft logo (W7), drawn in code: the same design as `packaging/speccraft-icon.py`
 /// (a spec page on a deep blue tile, outline lines with sequence-number boxes and a rule bar).
 pub fn draw_logo(painter: &egui::Painter, rect: egui::Rect) {

@@ -615,8 +615,10 @@ fn main() -> eframe::Result {
             let mut session = Session::new(doc);
             session.system_region = region;
             let mut app = WordApp::new(session, services(file_dialog, &cc.egui_ctx));
-            app.set_startup_update_check(true);
             load_prefs(&mut app);
+            // Speccraft: never update itself from WordCraft's releases, which would replace it
+            // with plain WordCraft. New versions come from the Speccraft installer.
+            app.turn_off_self_update(wordcraft_ui_egui::speccraft::NO_SELF_UPDATE);
             // Speccraft: no floating mini toolbar while editing, whatever the saved preference
             // says (File › Options can still show it for the session).
             app.ui.mini_toolbar = false;
@@ -665,6 +667,13 @@ fn main() -> eframe::Result {
             }
             // A Word template named here starts a new document based on it (#3433).
             for f in files {
+                // Speccraft: a project file (double-clicked in Explorer) opens the project.
+                if f.to_ascii_lowercase().ends_with(".speccraft") {
+                    if let Err(e) = app.run("ui.spec.openProject", serde_json::json!({"path": f})) {
+                        app.report_open_failure(&f, &e);
+                    }
+                    continue;
+                }
                 if let Err(e) = app.open_from_platform(&f, None) {
                     app.report_open_failure(&f, &e);
                 }
