@@ -69,7 +69,11 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(r#"{"path": string, "replace"?: bool (write a new file over the one there)}"#)
             .pure(),
         CommandSpec::new("spec.project.syncAll", "Update Every Section from the Project", LOC, sync_all_cmd)
-            .params(r#"{"path": string, "skip"?: [file] (sections open with changes: brought up to date in their tabs instead)}"#)
+            .params(r#"{"path": string, "skip"?: [file] (sections open with changes: brought up to date in their tabs instead)}: a copy of each section it changes goes into Backups/<date time> first"#)
+            .pure(),
+        CommandSpec::new("spec.project.backups", "Section Backups", LOC, backups_cmd).params(r#"{"path": string}"#).pure(),
+        CommandSpec::new("spec.project.restoreBackup", "Restore Sections from a Backup", LOC, restore_cmd)
+            .params(r#"{"path": string, "backup"?: string (folder name in Backups; default: the newest), "skip"?: [file] (sections open in tabs: not restored)}"#)
             .pure(),
     ]
 }
@@ -580,6 +584,10 @@ fn sync_all_cmd(_: &mut Session, v: &Value) -> CmdResult {
         v.get("skip").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     let dir = f.dir.clone().unwrap_or_default();
     let (mut updated, mut same, mut failed) = (Vec::new(), 0usize, Vec::new());
+    // Before a file is rewritten, its copy goes into Backups/<date time>.
+    let stamp = backup_name();
+    let backup_dir = dir.join(BACKUPS).join(&stamp);
+    let mut backed_up = 0usize;
     for sec in &f.sections {
         if skip.contains(&sec.file) || sec.file.contains(['/', '\\']) {
             continue;
@@ -605,12 +613,94 @@ fn sync_all_cmd(_: &mut Session, v: &Value) -> CmdResult {
             same += 1;
             continue;
         }
+        let copy = crate::io::read_document(&path)
+            .and_then(|bytes| crate::io::create_dir_all(&backup_dir).map(|()| bytes))
+            .and_then(|bytes| crate::io::write_file(&backup_dir.join(&sec.file).to_string_lossy(), &bytes));
+        if let Err(e) = copy {
+            failed.push(json!({"file": sec.file, "why": format!("not changed: its backup copy could not be made ({e})")}));
+            continue;
+        }
+        backed_up += 1;
         match crate::io::save_path(&path, &s.doc) {
             Ok(()) => updated.push(sec.file.clone()),
             Err(e) => failed.push(json!({"file": sec.file, "why": e})),
         }
     }
-    Ok(json!({"updated": updated, "unchanged": same, "failed": failed}))
+    let backup = (backed_up > 0).then_some(stamp);
+    Ok(json!({"updated": updated, "unchanged": same, "failed": failed, "backup": backup}))
+}
+
+/// The project folder's folder of section backups.
+pub const BACKUPS: &str = "Backups";
+
+/// A backup folder's name: the date and time, sortable ("2026-12-02 150712").
+fn backup_name() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H%M%S").to_string()
+}
+
+/// The project's backups, newest first: (folder name, section files in it).
+fn backups_of(f: &ProjectFile) -> Vec<(String, Vec<String>)> {
+    let root = f.dir.clone().unwrap_or_default().join(BACKUPS);
+    let Ok((dirs, _)) = crate::io::list_dir(&root, 500) else { return Vec::new() };
+    let mut out: Vec<(String, Vec<String>)> = dirs
+        .into_iter()
+        .filter(|d| d.dir)
+        .map(|d| {
+            let files = crate::io::list_dir(&root.join(&d.name), 2000)
+                .map(|(e, _)| e.into_iter().filter(|x| !x.dir && f.sections.iter().any(|s| s.file == x.name)).map(|x| x.name).collect())
+                .unwrap_or_default();
+            (d.name, files)
+        })
+        .filter(|(_, files): &(String, Vec<String>)| !files.is_empty())
+        .collect();
+    out.sort_by(|a, b| b.0.cmp(&a.0));
+    out
+}
+
+fn backups_cmd(_: &mut Session, v: &Value) -> CmdResult {
+    let (_, f) = project_param(v)?;
+    let list: Vec<Value> = backups_of(&f).into_iter().map(|(name, files)| json!({"name": name, "files": files})).collect();
+    Ok(json!({"backups": list}))
+}
+
+/// Put a backup's copies back over the sections (W10 safety). The sections as they are now go
+/// into a new backup first, so a restore can itself be undone.
+fn restore_cmd(_: &mut Session, v: &Value) -> CmdResult {
+    let (_, f) = project_param(v)?;
+    let all = backups_of(&f);
+    let (name, files) = match p::str(v, "backup") {
+        Some(n) => all.iter().find(|(x, _)| x == n).cloned().ok_or_else(|| CmdError::Failed(format!("no backup named {n}")))?,
+        None => all.first().cloned().ok_or_else(|| CmdError::Failed("this project has no backups yet".into()))?,
+    };
+    let skip: Vec<String> =
+        v.get("skip").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+    let dir = f.dir.clone().unwrap_or_default();
+    let from = dir.join(BACKUPS).join(&name);
+    let mut keep = backup_name();
+    if keep == name {
+        keep.push_str(" before restore");
+    }
+    let keep_dir = dir.join(BACKUPS).join(&keep);
+    let (mut restored, mut skipped, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    for file in files {
+        if skip.contains(&file) {
+            skipped.push(file);
+            continue;
+        }
+        let target = dir.join(&file);
+        let step = crate::io::read_document(&from.join(&file)).and_then(|old| {
+            if let Ok(now) = crate::io::read_document(&target) {
+                crate::io::create_dir_all(&keep_dir)?;
+                crate::io::write_file(&keep_dir.join(&file).to_string_lossy(), &now)?;
+            }
+            crate::io::write_file(&target.to_string_lossy(), &old)
+        });
+        match step {
+            Ok(()) => restored.push(file),
+            Err(e) => failed.push(json!({"file": file, "why": e})),
+        }
+    }
+    Ok(json!({"backup": name, "restored": restored, "skipped": skipped, "failed": failed, "savedAs": keep}))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -855,7 +945,18 @@ mod tests {
         assert_eq!(band_text(&d, PartKind::Header), ["Riverside Library\t\tIssued for Bid"]);
         let footer = band_text(&d, PartKind::Footer);
         assert!(footer[0].starts_with("07 - Thermal and Moisture Protection\tJoint Sealants\t07 9200"), "{footer:?}");
+        let backup = r["backup"].as_str().unwrap().to_string();
+        assert!(dir.join("Backups").join(&backup).join("079200.docx").is_file(), "copies made first");
         assert_eq!(run(&mut s, "spec.project.syncAll", json!({"path": project.to_string_lossy()}))["updated"], json!([]));
+        // Restoring puts the old header back (and keeps the current files in a new backup).
+        let b = run(&mut s, "spec.project.backups", json!({"path": project.to_string_lossy()}));
+        assert_eq!(b["backups"][0]["name"], backup.as_str());
+        assert_eq!(b["backups"][0]["files"].as_array().unwrap().len(), 2);
+        let r = run(&mut s, "spec.project.restoreBackup", json!({"path": project.to_string_lossy(), "skip": ["092900.docx"]}));
+        assert_eq!((r["restored"].clone(), r["skipped"].clone()), (json!(["079200.docx"]), json!(["092900.docx"])), "{r}");
+        let d = crate::io::open_path(&sec2).unwrap();
+        assert_eq!(d.last_section.headers.default, None, "back as it was before the update: no header");
+        assert!(dir.join("Backups").join(r["savedAs"].as_str().unwrap()).join("079200.docx").is_file());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

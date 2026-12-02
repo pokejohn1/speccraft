@@ -130,9 +130,20 @@ fn load(app: &mut WordApp) -> Result<FurnitureForm, String> {
 pub(crate) fn update_all(app: &mut WordApp) -> Result<Value, String> {
     let path = super::project_path(app)?;
     super::project_settings::sync_open(app);
-    let skip: Vec<String> =
-        app.session.documents().into_iter().filter_map(|d| d.path).filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+    let skip = open_files(app);
     app.session.run("spec.project.syncAll", &json!({"path": path, "skip": skip})).map_err(|e| e.to_string())
+}
+
+/// Put the newest backup back, except over sections open in tabs.
+pub(crate) fn restore_last(app: &mut WordApp) -> Result<Value, String> {
+    let path = super::project_path(app)?;
+    let skip = open_files(app);
+    app.session.run("spec.project.restoreBackup", &json!({"path": path, "skip": skip})).map_err(|e| e.to_string())
+}
+
+/// The file names of the documents open in tabs.
+fn open_files(app: &WordApp) -> Vec<String> {
+    app.session.documents().into_iter().filter_map(|d| d.path).filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect()
 }
 
 /// The section on screen's number and title (for the preview), else the project's first.
@@ -184,9 +195,11 @@ pub(crate) fn show(app: &mut WordApp, ui: &mut Ui, info: &Value) {
         ui.label(RichText::new(&file).small().color(t.text_dim)).on_hover_text(tl!("Every section copies this file's header and footer, fonts and all"));
         let mut open_file = false;
         let mut update = false;
+        let mut restore = false;
         ui.horizontal_wrapped(|ui| {
             open_file = ui.small_button(tl!("Open File")).on_hover_text(tl!("Edit it like any document: tables, lines, pictures. Save it, then Update All Sections.")).clicked();
-            update = ui.small_button(tl!("Update All Sections")).clicked();
+            update = ui.small_button(tl!("Update All Sections")).on_hover_text(tl!("A copy of each section it changes goes into the project's Backups folder first")).clicked();
+            restore = ui.small_button(tl!("Restore Last Update")).on_hover_text(tl!("Put back the sections as they were before the last update (sections open in tabs are left as they are)")).clicked();
         });
         // Keywords and global terms go into the cell being edited.
         let mut insert: Option<String> = None;
@@ -327,12 +340,27 @@ pub(crate) fn show(app: &mut WordApp, ui: &mut Ui, info: &Value) {
                 Err(e) => app.status(e),
             }
         }
+        if restore {
+            match restore_last(app) {
+                Ok(r) => {
+                    let n = r.get("restored").and_then(Value::as_array).map_or(0, Vec::len);
+                    let open = r.get("skipped").and_then(Value::as_array).map_or(0, Vec::len);
+                    let when = r.get("backup").and_then(Value::as_str).unwrap_or("").to_string();
+                    let mut msg = crate::i18n::fmt(tl!("Restored {n} sections from the backup of {when}"), &[("n", &n.to_string()), ("when", &when)]);
+                    if open > 0 {
+                        msg.push_str(&crate::i18n::fmt(tl!("; {k} open in tabs were left as they are"), &[("k", &open.to_string())]));
+                    }
+                    app.status(msg);
+                }
+                Err(e) => app.status(e),
+            }
+        }
         if update {
             match update_all(app) {
                 Ok(r) => {
                     let n = r.get("updated").and_then(Value::as_array).map_or(0, Vec::len);
                     let failed = r.get("failed").and_then(Value::as_array).map_or(0, Vec::len);
-                    let mut msg = crate::i18n::fmt(tl!("Header and footer: {n} sections updated; open sections update when shown"), &[("n", &n.to_string())]);
+                    let mut msg = crate::i18n::fmt(tl!("Header and footer: {n} sections updated (copies in Backups); open sections update when shown"), &[("n", &n.to_string())]);
                     if failed > 0 {
                         msg.push_str(&crate::i18n::fmt(tl!("; {k} could not be updated"), &[("k", &failed.to_string())]));
                     }
