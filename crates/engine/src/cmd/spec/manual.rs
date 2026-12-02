@@ -182,10 +182,13 @@ fn contents_rows(parts: &[Part], attached_at_end: bool) -> Vec<(String, String, 
 }
 
 /// The manual: the table of contents (if any), then each part on its own pages. Also returns
-/// where each part starts (its first block).
-pub fn build(info: &project::Info, parts: Vec<Part>, layout: &Layout) -> Result<(Document, Vec<usize>), CmdError> {
+/// where each part starts (its first block), and which parts were followed by a blank page.
+pub fn build(info: &project::Info, parts: Vec<Part>, layout: &Layout) -> Result<(Document, Vec<usize>, Vec<bool>), CmdError> {
     let (contents, restart) = (layout.contents, layout.restart);
-    let toc: Vec<(String, String, usize)> = parts.iter().map(|p| (p.number.clone(), p.title.clone(), p.pages)).collect();
+    // With odd pages, a part's attached PDFs right after it count towards where the next starts.
+    let spans: Vec<usize> =
+        parts.iter().map(|p| p.pages + if layout.attachments_at_end { 0 } else { p.attached.iter().map(|a| a.2).sum() }).collect();
+    let mut blanks = vec![false; parts.len()];
     let rows = contents_rows(&parts, layout.attachments_at_end);
     let mut starts = vec![0usize];
     let mut docs = parts.into_iter().map(|p| p.doc);
@@ -195,9 +198,14 @@ pub fn build(info: &project::Info, parts: Vec<Part>, layout: &Layout) -> Result<
     }
     let mut perms = 0u32;
     for (k, mut d) in docs.enumerate() {
-        let before = toc.get(k).map_or(0, |t| t.2);
+        let before = spans.get(k).copied().unwrap_or(0);
         let ended = match &layout.odd {
-            Some((text, furniture)) if before % 2 == 1 => blank_page(&mut out, text, *furniture),
+            Some((text, furniture)) if before % 2 == 1 => {
+                if let Some(b) = blanks.get_mut(k) {
+                    *b = true;
+                }
+                blank_page(&mut out, text, *furniture)
+            }
             _ => false,
         };
         if !ended {
@@ -232,7 +240,7 @@ pub fn build(info: &project::Info, parts: Vec<Part>, layout: &Layout) -> Result<
         }
     }
     out.custom_props.retain(|p| !p.name.starts_with("Speccraft."));
-    Ok((out, starts))
+    Ok((out, starts, blanks))
 }
 
 /// Paragraphs for the table of contents, in their own first section: the first section's page
@@ -440,7 +448,9 @@ fn manual_cmd(s: &mut Session, v: &Value) -> CmdResult {
             Ok(mut i) => {
                 output::strip_markings(&mut i.copy);
                 let pages = output::page_count(&i.copy);
-                let rows = i.attachments.iter().map(|(a, _)| (a.name(), a.title.clone(), a.pages)).collect();
+                // The pages each PDF really has, for odd pages and the contents.
+                let rows =
+                    i.attachments.iter().map(|(a, b)| (a.name(), a.title.clone(), wordcraft_pdf::pdf_page_count(b).unwrap_or(a.pages))).collect();
                 attached.push(i.attachments.iter().map(|(_, b)| b.clone()).collect());
                 markup |= i.markup;
                 warnings.extend(i.warnings.iter().filter(|w| w.starts_with("attachment ")).cloned());
@@ -462,7 +472,8 @@ fn manual_cmd(s: &mut Session, v: &Value) -> CmdResult {
         attachments_at_end: at_end,
     };
     let only_contents = p::bool(v, "contentsOnly") == Some(true);
-    let (manual, starts) = if only_contents { (contents_only(&f.project, &parts, at_end), Vec::new()) } else { build(&f.project, parts, &layout)? };
+    let (manual, starts, blanks) =
+        if only_contents { (contents_only(&f.project, &parts, at_end), Vec::new(), Vec::new()) } else { build(&f.project, parts, &layout)? };
     let lay = wordcraft_layout::layout(
         &manual,
         &mut wordcraft_layout::LayoutCache::new(),
@@ -476,10 +487,13 @@ fn manual_cmd(s: &mut Session, v: &Value) -> CmdResult {
             let after = if at_end {
                 usize::MAX
             } else {
-                starts
+                let next = starts
                     .get(k + 1)
                     .and_then(|b| lay.page_of(&wordcraft_doc::Pos::new(wordcraft_doc::StoryRef::Body, wordcraft_doc::Path::top(*b), 0)))
-                    .unwrap_or(usize::MAX)
+                    .unwrap_or(usize::MAX);
+                // A blank page for odd pages goes after the attachments, not between them and
+                // their section.
+                if blanks.get(k) == Some(&true) && next != usize::MAX { next.saturating_sub(1) } else { next }
             };
             inserts.extend(list.iter().map(|pdf| wordcraft_pdf::PdfInsert { after, pdf: pdf.clone() }));
         }

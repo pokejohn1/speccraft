@@ -304,5 +304,20 @@ mod tests {
         assert!(proj.join("Attachments").join("087100-ATT2.pdf").exists());
         run("spec.project.attachmentTitle", json!({"path": p, "file": "Attachments/087100-ATT1.pdf", "title": "Keying Form"}));
         assert_eq!(run("spec.project.attachments", json!({"path": p}))["attachments"][0]["title"], "Keying Form");
+        // Odd pages count the attached pages: 08 7100's one page and a one-page form make two, so
+        // no blank page before 09 2900; without the form there is one.
+        run("spec.project.detach", json!({"path": p, "file": "Attachments/087100-ATT1.pdf"}));
+        let mut one = Document::new();
+        one.body = vec![para("Normal", "One-page form")];
+        let single = proj.parent().unwrap().join("One Page.pdf");
+        std::fs::write(&single, wordcraft_pdf::export(&one, &wordcraft_pdf::PdfOptions::default()).unwrap()).unwrap();
+        run("spec.project.attach", json!({"path": p, "section": "08 7100", "source": single.to_string_lossy()}));
+        let odd = json!({"oddPages": true, "contents": false});
+        let with = run("spec.project.manual", json!({"path": p, "force": true, "name": "odd", "print": odd}));
+        let mut bare = odd.clone();
+        bare["attachments"] = json!("none");
+        let without = run("spec.project.manual", json!({"path": p, "force": true, "name": "odd-bare", "print": bare}));
+        assert_eq!(with["pages"].as_u64().unwrap() + 1, without["pages"].as_u64().unwrap(), "{with} {without}");
+        assert_eq!(pdf_pages(Path::new(with["files"]["pdf"].as_str().unwrap())), with["pages"].as_u64().unwrap() as usize + 1);
     }
 }
