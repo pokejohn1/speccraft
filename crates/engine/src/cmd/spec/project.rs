@@ -79,7 +79,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .pure(),
         CommandSpec::new("spec.project.validate", "Check Project", LOC, validate).params(r#"{"path": string (the project's .speccraft file)}"#).pure(),
         CommandSpec::new("spec.project.publish", "Publish Project Sections", LOC, publish)
-            .params(r#"{"path": string (the project's .speccraft file), "folder"?: string (default: Published beside the project file), "force"?: bool (publish even when Check Project finds errors), "format"?: "pdf" (default), "docx" or "both", "form"?: "full" (default), "short" or "outline", "depth"?: n, "division"?: "08" (only that division's sections), "print"?: {option: value} (print options over the project's, M22)}"#)
+            .params(r#"{"path": string (the project's .speccraft file), "folder"?: string (default: Published beside the project file), "force"?: bool (publish even when Check Project finds errors), "format"?: "pdf" (default), "docx" or "both", "form"?: "full" (default), "short" or "outline", "depth"?: n, "division"?: "08" (only that division's sections), "files"?: [file] (only these sections, in project order, included or not; W13), "print"?: {option: value} (print options over the project's, M22)}"#)
             .pure(),
         CommandSpec::new("spec.project.acknowledge", "Acknowledge Finding", LOC, acknowledge)
             .params(r#"{"path": string (the project's .speccraft file), "key": string (a warning or notice's key from spec.project.validate), "note"?: string, "undo"?: bool}"#)
@@ -1161,6 +1161,31 @@ fn acknowledge(_: &mut Session, v: &Value) -> CmdResult {
     Ok(json!({"key": key, "acknowledged": !undo, "count": f.acknowledged.len()}))
 }
 
+/// The sections a publish or manual covers (W13): `files` if given (in project order, whether
+/// included or not), otherwise the included ones, of one `division` if given.
+pub(crate) fn chosen<'a>(f: &'a ProjectFile, v: &Value) -> Result<Vec<&'a SectionRef>, CmdError> {
+    let division = p::str(v, "division").map(number_key_prefix);
+    let in_division = |x: &SectionRef| division.as_ref().is_none_or(|d| number_key(&x.number).starts_with(d.as_str()));
+    match v.get("files") {
+        None | Some(Value::Null) => Ok(f.sections.iter().filter(|x| x.included && in_division(x)).collect()),
+        Some(Value::Array(list)) => {
+            let names: Vec<&str> = list.iter().filter_map(Value::as_str).collect();
+            if names.len() != list.len() {
+                return Err(CmdError::Params("`files` must be a list of section file names".into()));
+            }
+            if let Some(missing) = names.iter().find(|n| !f.sections.iter().any(|x| x.file == **n)) {
+                return Err(CmdError::Params(format!("{missing} is not a section of this project")));
+            }
+            let out: Vec<&SectionRef> = f.sections.iter().filter(|x| names.contains(&x.file.as_str()) && in_division(x)).collect();
+            if out.is_empty() {
+                return Err(CmdError::Params("no sections chosen".into()));
+            }
+            Ok(out)
+        }
+        Some(_) => Err(CmdError::Params("`files` must be a list of section file names".into())),
+    }
+}
+
 fn publish(s: &mut Session, v: &Value) -> CmdResult {
     let path = project_path(v)?;
     // Check first (M10): errors stop publishing unless the author says otherwise.
@@ -1191,8 +1216,7 @@ fn publish(s: &mut Session, v: &Value) -> CmdResult {
     }
     crate::io::create_dir_all(&out_dir).map_err(CmdError::Failed)?;
     let mut done = Vec::new();
-    let division = p::str(v, "division").map(number_key_prefix);
-    for s in f.sections.iter().filter(|s| s.included && division.as_ref().is_none_or(|d| number_key(&s.number).starts_with(d.as_str()))) {
+    for s in chosen(&f, v)? {
         let full = dir.join(&s.file);
         let opened = crate::io::read_document(&full).and_then(|b| crate::io::open_bytes(&s.file, &b)).map_err(CmdError::Failed);
         let mut row = json!({"file": s.file});

@@ -20,6 +20,7 @@ use crate::widgets::{big, big_toggle, group};
 pub(crate) mod checks;
 pub(crate) mod choices;
 pub(crate) mod comments_view;
+pub(crate) mod export_dialog;
 pub(crate) mod furniture_editor;
 pub(crate) mod library;
 pub(crate) mod manager;
@@ -47,6 +48,8 @@ pub struct SpecUi {
     waiting: Option<Pick>,
     /// The Spec Outline pane is open.
     pub outline_open: bool,
+    /// The Print / Export window (W13), while open.
+    pub(crate) export: Option<export_dialog::ExportForm>,
     /// The paragraph last switched with a click (W9): Shift+click another switches the range.
     pub switch_anchor: Option<String>,
     /// Paragraphs picked in the Spec Outline with Ctrl+click (W9), switched together.
@@ -340,6 +343,11 @@ pub(crate) fn command(app: &mut WordApp, id: &str, p: &Value) -> Result<Value, S
             app.speccraft.pane_open = true;
             Ok(r)
         }
+        "ui.spec.exportDialog" => {
+            project_path(app)?;
+            app.speccraft.export = Some(export_dialog::ExportForm::new(app));
+            Ok(json!({"open": true}))
+        }
         "ui.spec.publishFormat" => {
             let f = s("format").filter(|f| matches!(f.as_str(), "pdf" | "docx" | "both")).ok_or("`format` must be \"pdf\", \"docx\" or \"both\"")?;
             app.speccraft.publish_format = f.clone();
@@ -358,8 +366,14 @@ pub(crate) fn command(app: &mut WordApp, id: &str, p: &Value) -> Result<Value, S
             let form_name = s("form").unwrap_or_else(|| form.name().to_string());
             let mut args =
                 json!({"path": path, "force": force, "format": format, "form": form_name, "depth": p.get("depth").cloned().unwrap_or(json!(depth))});
+            // W13: chosen sections, a name and contents from the Print / Export window.
+            for k in ["files", "name", "contents"] {
+                if let Some(x) = p.get(k).filter(|x| !x.is_null()) {
+                    args[k] = x.clone();
+                }
+            }
             // Scope (M26): one division, or only the manual's table of contents.
-            match app.speccraft.publish_scope.as_str() {
+            match if p.get("files").is_some() { "all" } else { app.speccraft.publish_scope.as_str() } {
                 "" | "all" => {}
                 "contents" if id == "ui.spec.manual" => args["contentsOnly"] = json!(true),
                 "contents" => {}
@@ -741,6 +755,7 @@ pub(crate) fn ribbon(app: &mut WordApp, ui: &mut Ui) {
             big(ui, app, "checkErrors", "Check\nProject", "ui.spec.check", json!({}), false);
             big(ui, app, "export", "Publish\nProject", "ui.spec.publish", json!({}), false);
             big(ui, app, "coverPage", "Project\nManual", "ui.spec.manual", json!({}), false);
+            big(ui, app, "print", "Print /\nExport", "ui.spec.exportDialog", json!({}), false);
             big(ui, app, "print", "Print\nOptions", "ui.spec.printOptions", json!({}), false);
             let shown = app.speccraft.overview.open;
             big(ui, app, "tableOfFigures", "Project\nOverview", "ui.spec.overview", json!({"value": !shown}), shown);
@@ -886,15 +901,15 @@ fn attachments_of(info: &Value, file: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-struct Row {
-    file: String,
-    number: String,
-    title: String,
-    included: bool,
-    exists: bool,
+pub(crate) struct Row {
+    pub(crate) file: String,
+    pub(crate) number: String,
+    pub(crate) title: String,
+    pub(crate) included: bool,
+    pub(crate) exists: bool,
 }
 
-fn rows(info: &Value) -> Vec<Row> {
+pub(crate) fn rows(info: &Value) -> Vec<Row> {
     let Some(sections) = info.get("sections").and_then(Value::as_array) else { return Vec::new() };
     let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     sections
@@ -910,7 +925,7 @@ fn rows(info: &Value) -> Vec<Row> {
 }
 
 /// The division of a section number: its first two digits ("09 2900" → "09").
-fn division(number: &str) -> String {
+pub(crate) fn division(number: &str) -> String {
     number.chars().filter(char::is_ascii_digit).take(2).collect()
 }
 

@@ -95,6 +95,8 @@ impl WordApp {
                 panes::show(self, ui);
                 // Speccraft fork: section tabs above the page (M15).
                 crate::speccraft::tabs::strip(self, ui);
+                // Speccraft fork: the Print / Export window (W13).
+                crate::speccraft::export_dialog::show(self, ui.ctx());
             }
             if moved(self) {
                 return;

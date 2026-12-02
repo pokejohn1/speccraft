@@ -29,7 +29,7 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("spec.project.manual", "Publish Project Manual", LOC, manual_cmd)
             .params(
-                r#"{"path": string (the project's .speccraft file), "format"?: "pdf" (default), "docx" or "both", "name"?: string (file name without extension; default "<project name> - Project Manual"), "folder"?: string (default: Published beside the project file), "contents"?: bool (table of contents first; default true), "pageNumbers"?: "restart" (default: each section from 1) or "continue", "force"?: bool (publish even when Check Project finds errors), "form"?: "full" (default), "short" or "outline", "depth"?: n, "division"?: "08" (only that division), "contentsOnly"?: bool (only the table of contents), "print"?: {option: value} (print options over the project's: draft, oddPages, blankPageText, …; contents and pageNumbers default to them)}"#,
+                r#"{"path": string (the project's .speccraft file), "format"?: "pdf" (default), "docx" or "both", "name"?: string (file name without extension; default "<project name> - Project Manual"), "folder"?: string (default: Published beside the project file), "contents"?: bool (table of contents first; default true), "pageNumbers"?: "restart" (default: each section from 1) or "continue", "force"?: bool (publish even when Check Project finds errors), "form"?: "full" (default), "short" or "outline", "depth"?: n, "division"?: "08" (only that division), "files"?: [file] (only these sections, in project order, included or not; W13), "contentsOnly"?: bool (only the table of contents), "print"?: {option: value} (print options over the project's: draft, oddPages, blankPageText, …; contents and pageNumbers default to them)}"#,
             )
             .pure(),
     ]
@@ -428,8 +428,7 @@ fn manual_cmd(s: &mut Session, v: &Value) -> CmdResult {
     let mut attached: Vec<Vec<std::sync::Arc<Vec<u8>>>> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut markup = false;
-    let division = p::str(v, "division").map(project::number_key_prefix);
-    for sec in f.sections.iter().filter(|x| x.included && division.as_ref().is_none_or(|d| number_key(&x.number).starts_with(d.as_str()))) {
+    for sec in project::chosen(&f, v)? {
         let full = dir.join(&sec.file);
         let opened = crate::io::read_document(&full).and_then(|b| crate::io::open_bytes(&sec.file, &b)).map_err(CmdError::Failed);
         let issued = opened.and_then(|doc| {
@@ -577,6 +576,14 @@ mod tests {
         let r = run("spec.project.manual", json!({"path": ps, "format": "both"}));
         let listed: Vec<&str> = r["sections"].as_array().unwrap().iter().map(|x| x["number"].as_str().unwrap()).collect();
         assert_eq!(listed, ["07 9200", "09 2900"], "project order, included only: {r}");
+        // W13: chosen sections, included or not, still in project order.
+        let pick = run("spec.project.manual", json!({"path": ps, "format": "pdf", "name": "Picked", "files": ["09 2900.docx", "08 7100.docx"]}));
+        let listed: Vec<&str> = pick["sections"].as_array().unwrap().iter().map(|x| x["number"].as_str().unwrap()).collect();
+        assert_eq!(listed, ["08 7100", "09 2900"], "{pick}");
+        let one = run("spec.project.publish", json!({"path": ps, "format": "docx", "files": ["08 7100.docx"], "force": true}));
+        assert_eq!(one["sections"].as_array().unwrap().len(), 1, "{one}");
+        let mut s = Session::new(Document::new());
+        assert!(s.run("spec.project.manual", &json!({"path": ps, "files": ["nope.docx"]})).is_err());
         let docx = dir.join("project").join("Published").join("Riverside Library - Project Manual.docx");
         assert_eq!(r["files"]["docx"], docx.to_string_lossy().as_ref());
         assert!(std::fs::read(dir.join("project").join("Published").join("Riverside Library - Project Manual.pdf")).unwrap().starts_with(b"%PDF"));
